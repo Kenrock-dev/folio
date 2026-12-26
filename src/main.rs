@@ -17,7 +17,8 @@ use std::time::Duration;
 use notify_debouncer_full::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{BOOL, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -140,10 +141,12 @@ enum DragOp {
 
 struct App {
     hwnd: HWND,
+    menu_hwnd: HWND,
     win_x: i32,
     win_y: i32,
     win_w: i32,
     win_h: i32,
+    work_rects: Vec<(f32, f32, f32, f32)>,
     db: Database,
     settings: AppSettings,
     frames: Vec<FenceFrame>,
@@ -179,6 +182,42 @@ fn get_virtual_rect() -> (i32, i32, i32, i32) {
             GetSystemMetrics(SM_CYVIRTUALSCREEN).max(600),
         )
     }
+}
+
+fn get_monitor_work_rects(win_x: i32, win_y: i32) -> Vec<(f32, f32, f32, f32)> {
+    unsafe extern "system" fn enum_proc(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let state = &mut *(data.0 as *mut (i32, i32, Vec<(f32, f32, f32, f32)>));
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let r = mi.rcWork;
+            state.2.push((
+                (r.left - state.0) as f32,
+                (r.top - state.1) as f32,
+                (r.right - state.0) as f32,
+                (r.bottom - state.1) as f32,
+            ));
+        }
+        BOOL(1)
+    }
+
+    let mut state = (win_x, win_y, Vec::<(f32, f32, f32, f32)>::new());
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            HDC::default(),
+            None,
+            Some(enum_proc),
+            LPARAM(&mut state as *mut _ as isize),
+        );
+    }
+    state.2
 }
 
 fn loword_i16(lparam: LPARAM) -> f32 {
@@ -511,6 +550,7 @@ impl App {
             tab_scrolls: &self.tab_scrolls,
             tab_browse: &self.tab_browse,
             browse_items: &self.browse_items,
+            work_rects: &self.work_rects,
             hidden: self.settings.hidden,
         };
         self.renderer
@@ -1829,14 +1869,14 @@ impl App {
             }
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetForegroundWindow(self.menu_hwnd);
             let cmd = TrackPopupMenu(
                 hmenu,
                 TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
                 pt.x,
                 pt.y,
                 0,
-                self.hwnd,
+                self.menu_hwnd,
                 None,
             );
             let _ = DestroyMenu(hmenu);
@@ -1888,14 +1928,14 @@ impl App {
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetForegroundWindow(self.menu_hwnd);
             let c = TrackPopupMenu(
                 hmenu,
                 TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
                 pt.x,
                 pt.y,
                 0,
-                self.hwnd,
+                self.menu_hwnd,
                 None,
             );
             let _ = DestroyMenu(hmenu);
@@ -1962,7 +2002,7 @@ impl App {
         let count = self.selected_desktop_ids.len();
         // For a single desktop icon, show the real native Windows 11 Shell IContextMenu!
         if count <= 1 {
-            match shell_menu::show_native_shell_context_menu(self.hwnd, &icon.target_path, &[]) {
+            match shell_menu::show_native_shell_context_menu(self.menu_hwnd, &icon.target_path, &[]) {
                 shell_menu::ShellMenuResult::ShellExecuted => {
                     self.icons.invalidate(shell::SHELL_RECYCLE_BIN);
                     self.reload_all();
@@ -2042,7 +2082,7 @@ impl App {
             } else {
                 &[(1, "Remove from Fence (Return to Desktop)")]
             };
-            match shell_menu::show_native_shell_context_menu(self.hwnd, target_path, custom_items) {
+            match shell_menu::show_native_shell_context_menu(self.menu_hwnd, target_path, custom_items) {
                 shell_menu::ShellMenuResult::Custom(1) => {
                     self.db.delete_item(item_id);
                     self.selected_fence_item_ids.clear();
@@ -2175,14 +2215,14 @@ impl App {
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetForegroundWindow(self.menu_hwnd);
             let c = TrackPopupMenu(
                 hmenu,
                 TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
                 pt.x,
                 pt.y,
                 0,
-                self.hwnd,
+                self.menu_hwnd,
                 None,
             );
             let _ = DestroyMenu(hmenu);
@@ -2328,14 +2368,14 @@ impl App {
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetForegroundWindow(self.menu_hwnd);
             let c = TrackPopupMenu(
                 hmenu,
                 TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
                 pt.x,
                 pt.y,
                 0,
-                self.hwnd,
+                self.menu_hwnd,
                 None,
             );
             let _ = DestroyMenu(hmenu);
@@ -2605,6 +2645,7 @@ unsafe extern "system" fn wnd_proc(
                         app.win_y = vy;
                         app.win_w = vw;
                         app.win_h = vh;
+                        app.work_rects = get_monitor_work_rects(vx, vy);
                         app.renderer.resize(vw, vh);
                         app.reload_desktop_icons();
                         app.repaint();
@@ -2754,9 +2795,10 @@ unsafe extern "system" fn wnd_proc(
             let ev = (lparam.0 & 0xFFFF) as u32;
             if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {
                 let cmd = APP.with(|cell| {
-                    cell.try_borrow()
-                        .ok()
-                        .and_then(|g| g.as_ref().and_then(|app| tray::show_tray_menu(hwnd, &app.settings)))
+                    cell.try_borrow().ok().and_then(|g| {
+                        g.as_ref()
+                            .and_then(|app| tray::show_tray_menu(app.menu_hwnd, &app.settings))
+                    })
                 });
                 if let Some(c) = cmd {
                     APP.with(|cell| {
@@ -2832,6 +2874,43 @@ fn main() {
         .expect("Failed to create overlay window")
     };
 
+    unsafe extern "system" fn menu_host_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    let menu_class = w!("FolioMenuHost");
+    let mwc = WNDCLASSW {
+        lpfnWndProc: Some(menu_host_wnd_proc),
+        hInstance: hinstance.into(),
+        lpszClassName: menu_class,
+        ..Default::default()
+    };
+    unsafe {
+        RegisterClassW(&mwc);
+    }
+    let menu_hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            menu_class,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            hinstance,
+            None,
+        )
+        .expect("Failed to create menu helper window")
+    };
+
     let renderer = D2DRenderer::new(vw, vh).expect("Failed to initialize Direct2D renderer");
 
     // Start single debounced watcher for Desktop + Public Desktop
@@ -2867,12 +2946,15 @@ fn main() {
     tray::add_tray_icon(hwnd);
     shell::set_native_desktop_icons_visible(false);
 
+    let work_rects = get_monitor_work_rects(vx, vy);
     let mut app = App {
         hwnd,
+        menu_hwnd,
         win_x: vx,
         win_y: vy,
         win_w: vw,
         win_h: vh,
+        work_rects,
         db,
         settings,
         frames: Vec::new(),

@@ -61,6 +61,7 @@ pub struct RenderState<'a> {
     pub tab_scrolls: &'a HashMap<String, f32>,
     pub tab_browse: &'a HashMap<String, Vec<PathBuf>>,
     pub browse_items: &'a HashMap<String, Vec<FenceItem>>,
+    pub work_rects: &'a [(f32, f32, f32, f32)],
     pub hidden: bool,
 }
 
@@ -311,18 +312,30 @@ impl D2DRenderer {
 
             let rt_base: ID2D1RenderTarget = self.rt.clone().into();
             self.rt.BeginDraw();
-            // Use alpha = 1/255 when visible so UpdateLayeredWindow hit-testing captures
-            // empty-desktop marquee drag-select and right-click instead of passing through
-            // to the hidden Windows desktop underneath (imperceptible visually).
-            let clear_alpha = if st.hidden { 0.0 } else { 1.0 / 255.0 };
+            // Clear entire virtual screen to alpha = 0 so Windows taskbars on all monitors
+            // remain 100% click-through, then fill only each monitor's work area with alpha = 1/255
+            // so empty-desktop marquee drag-select and instant right-click still work everywhere.
             self.rt.Clear(Some(&D2D1_COLOR_F {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
-                a: clear_alpha,
+                a: 0.0,
             }));
 
             if !st.hidden {
+                if let Some(hit_brush) = self.brush(0.0, 0.0, 0.0, 1.0 / 255.0) {
+                    for &(l, t, r, b) in st.work_rects {
+                        self.rt.FillRectangle(
+                            &D2D_RECT_F {
+                                left: l,
+                                top: t,
+                                right: r,
+                                bottom: b,
+                            },
+                            &hit_brush,
+                        );
+                    }
+                }
                 self.draw_desktop_icons(&rt_base, icons, st);
                 for frame in st.frames {
                     self.draw_frame(&rt_base, icons, frame, st);
