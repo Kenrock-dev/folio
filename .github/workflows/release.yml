@@ -1,0 +1,80 @@
+name: Release Folio
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build folio.exe (release)
+        run: cargo build --release --locked
+
+      - name: Build Folio-Setup.msi (WiX 3.14)
+        shell: pwsh
+        run: |
+          $wixBin = if ($env:WIX) { Join-Path $env:WIX "bin" } else { "C:\Program Files (x86)\WiX Toolset v3.14\bin" }
+          if (-not (Test-Path (Join-Path $wixBin "candle.exe"))) {
+            throw "WiX Toolset v3.14 candle.exe not found in $wixBin"
+          }
+          Push-Location wix
+          & "$wixBin\candle.exe" -arch x64 -ext "$wixBin\WixUIExtension.dll" -ext "$wixBin\WixUtilExtension.dll" -out Folio.wixobj Folio.wxs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$wixBin\light.exe" -ext "$wixBin\WixUIExtension.dll" -ext "$wixBin\WixUtilExtension.dll" -sice:ICE61 -sice:ICE91 -out ..\Folio-Setup.msi Folio.wixobj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $msiHash = (Get-FileHash "Folio-Setup.msi" -Algorithm SHA256).Hash.ToLower()
+          $exeHash = (Get-FileHash "target\release\folio.exe" -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$msiHash  Folio-Setup.msi"
+            "$exeHash  folio.exe"
+          ) | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $exists = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag `
+              "Folio-Setup.msi#Folio-Setup.msi (Windows x64 Installer)" `
+              "target\release\folio.exe#folio.exe (Portable Windows x64)" `
+              "SHA256SUMS.txt#SHA256SUMS.txt" `
+              --clobber
+          } else {
+            gh release create $tag `
+              "Folio-Setup.msi#Folio-Setup.msi (Windows x64 Installer)" `
+              "target\release\folio.exe#folio.exe (Portable Windows x64)" `
+              "SHA256SUMS.txt#SHA256SUMS.txt" `
+              --title "Folio $tag" `
+              --generate-notes
+          }

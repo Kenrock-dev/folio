@@ -137,6 +137,17 @@ enum DragOp {
         clicked_id: String,
         was_multi_selected: bool,
     },
+    Tab {
+        tab_id: String,
+        source_frame_id: String,
+        label: String,
+        start_x: f32,
+        start_y: f32,
+        curr_x: f32,
+        curr_y: f32,
+        moved: bool,
+        was_active_browsing: bool,
+    },
 }
 
 struct App {
@@ -530,6 +541,37 @@ impl App {
                 };
                 Some((lbl, *curr_x, *curr_y))
             }
+            Some(DragOp::Tab {
+                source_frame_id,
+                label,
+                curr_x,
+                curr_y,
+                moved: true,
+                ..
+            }) => {
+                let lbl = if let Some(hf_id) = self.hovered_frame_id.as_deref() {
+                    if hf_id == source_frame_id {
+                        format!("Reorder \"{label}\"")
+                    } else if let Some(tf) = self.frames.iter().find(|f| f.id == hf_id) {
+                        format!("Move \"{label}\" to {}", tf.title)
+                    } else {
+                        format!("Move \"{label}\"")
+                    }
+                } else {
+                    let src_tabs = self
+                        .frames
+                        .iter()
+                        .find(|f| f.id == *source_frame_id)
+                        .map(|f| f.tabs.len())
+                        .unwrap_or(1);
+                    if src_tabs > 1 {
+                        format!("Detach \"{label}\" to New Frame")
+                    } else {
+                        format!("Move \"{label}\"")
+                    }
+                };
+                Some((lbl, *curr_x, *curr_y))
+            }
             _ => None,
         };
 
@@ -841,14 +883,35 @@ impl App {
                     return;
                 }
                 if let Some(tab_id) = self.hit_test_tab_pill(&frame, x, y) {
+                    let was_active_browsing =
+                        self.frames[fi].active_tab_id == tab_id && self.is_tab_browsing(&tab_id);
                     if self.frames[fi].active_tab_id != tab_id {
-                        self.frames[fi].active_tab_id = tab_id;
+                        self.frames[fi].active_tab_id = tab_id.clone();
                         let f = self.frames[fi].clone();
                         self.db.update_frame(&f);
                         self.refresh_details_metadata();
                         self.repaint();
-                    } else if self.is_tab_browsing(&tab_id) {
-                        // Clicking the already-active tab pill while drilled in returns to tab root
+                    }
+                    if !self.settings.locked {
+                        let tab_label = frame
+                            .tabs
+                            .iter()
+                            .find(|t| t.id == tab_id)
+                            .map(|t| t.label.clone())
+                            .unwrap_or_else(|| "Tab".into());
+                        unsafe { SetCapture(self.hwnd) };
+                        self.drag = Some(DragOp::Tab {
+                            tab_id,
+                            source_frame_id: frame.id,
+                            label: tab_label,
+                            start_x: x,
+                            start_y: y,
+                            curr_x: x,
+                            curr_y: y,
+                            moved: false,
+                            was_active_browsing,
+                        });
+                    } else if was_active_browsing {
                         self.reset_folder_in_tab(&tab_id);
                     }
                 }
@@ -1348,6 +1411,25 @@ impl App {
                     }
                 }
             }
+            DragOp::Tab {
+                start_x,
+                start_y,
+                curr_x,
+                curr_y,
+                moved,
+                ..
+            } => {
+                *curr_x = x;
+                *curr_y = y;
+                if !*moved && (x - *start_x).hypot(y - *start_y) >= 8.0 {
+                    *moved = true;
+                }
+                if *moved {
+                    self.hovered_frame_id = self.hit_test_frame(x, y).map(|fi| self.frames[fi].id.clone());
+                    self.hovered_tab_id = None;
+                    self.hovered_desktop_drop_id = None;
+                }
+            }
         }
 
         self.drag = Some(drag);
@@ -1633,6 +1715,92 @@ impl App {
                     self.db.save_desktop_positions(&moves);
                     self.selected_fence_item_ids.clear();
                     self.reload_all();
+                }
+            }
+            DragOp::Tab {
+                tab_id,
+                source_frame_id,
+                label,
+                moved,
+                was_active_browsing,
+                ..
+            } => {
+                if !moved {
+                    if was_active_browsing {
+                        self.reset_folder_in_tab(&tab_id);
+                    }
+                } else if let Some(fi) = self.hit_test_frame(x, y) {
+                    let target_frame = self.frames[fi].clone();
+                    if target_frame.id != source_frame_id {
+                        // Move tab to a different frame
+                        let src_tab_count = self
+                            .frames
+                            .iter()
+                            .find(|f| f.id == source_frame_id)
+                            .map(|f| f.tabs.len())
+                            .unwrap_or(0);
+                        self.db.move_tab_to_frame(&tab_id, &target_frame.id);
+                        if src_tab_count <= 1 {
+                            self.db.delete_frame(&source_frame_id);
+                        }
+                        self.reload_all();
+                    } else if target_frame.tabs.len() > 1 {
+                        // Reorder tab within the same frame based on drop X position
+                        let mut others: Vec<(String, f32)> = Vec::new();
+                        let mut tx = target_frame.x + 8.0;
+                        for t in &target_frame.tabs {
+                            let tw = renderer::tab_pill_width(t);
+                            let mid = tx + tw * 0.5;
+                            if t.id != tab_id {
+                                others.push((t.id.clone(), mid));
+                            }
+                            tx += tw + 5.0;
+                        }
+                        let mut new_order: Vec<String> = Vec::with_capacity(target_frame.tabs.len());
+                        let mut inserted = false;
+                        for (oid, mid) in others {
+                            if !inserted && x < mid {
+                                new_order.push(tab_id.clone());
+                                inserted = true;
+                            }
+                            new_order.push(oid);
+                        }
+                        if !inserted {
+                            new_order.push(tab_id.clone());
+                        }
+                        self.db.reorder_tabs(&new_order);
+                        self.reload_all();
+                    }
+                } else {
+                    // Dropped outside all frames -> detach tab into a brand-new frame (or move single-tab frame)
+                    if let Some(src_frame) =
+                        self.frames.iter().find(|f| f.id == source_frame_id).cloned()
+                    {
+                        let new_w = src_frame.width.clamp(300.0, 560.0);
+                        let new_h = src_frame.height.clamp(220.0, 420.0);
+                        let nx = (x - 100.0).clamp(0.0, (self.win_w as f32 - new_w).max(0.0));
+                        let ny = (y - 40.0).clamp(0.0, (self.win_h as f32 - new_h).max(0.0));
+                        if src_frame.tabs.len() > 1 {
+                            let _ = self.db.detach_tab_to_new_frame(
+                                &tab_id,
+                                &label,
+                                nx,
+                                ny,
+                                new_w,
+                                new_h,
+                                src_frame.tint_color,
+                                src_frame.opacity,
+                            );
+                            self.reload_all();
+                        } else if let Some(f) =
+                            self.frames.iter_mut().find(|f| f.id == source_frame_id)
+                        {
+                            f.x = nx;
+                            f.y = ny;
+                            let clone = f.clone();
+                            self.db.update_frame(&clone);
+                        }
+                    }
                 }
             }
         }

@@ -399,6 +399,83 @@ impl Database {
             .execute("DELETE FROM tabs WHERE id = ?1", params![tab_id]);
     }
 
+    pub fn move_tab_to_frame(&self, tab_id: &str, target_frame_id: &str) {
+        let pos: i32 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM tabs WHERE frame_id = ?1",
+                params![target_frame_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let _ = self.conn.execute(
+            "UPDATE tabs SET frame_id = ?1, position = ?2 WHERE id = ?3",
+            params![target_frame_id, pos, tab_id],
+        );
+        let _ = self.conn.execute(
+            "UPDATE frames SET active_tab_id = ?1 WHERE id = ?2",
+            params![tab_id, target_frame_id],
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn detach_tab_to_new_frame(
+        &self,
+        tab_id: &str,
+        title: &str,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        tint_color: u32,
+        opacity: f32,
+    ) -> Result<String, String> {
+        let frame_id = Uuid::new_v4().to_string();
+        let max_z: i32 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(z_order) + 1, 0) FROM frames", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0);
+
+        self.conn
+            .execute(
+                "INSERT INTO frames (id, title, x, y, width, height, active_tab_id, rolled_up, opacity, z_order, tint_color)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10)",
+                params![
+                    frame_id,
+                    title,
+                    x as f64,
+                    y as f64,
+                    width as f64,
+                    height as f64,
+                    tab_id,
+                    opacity as f64,
+                    max_z,
+                    tint_color as i64
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+
+        self.conn
+            .execute(
+                "UPDATE tabs SET frame_id = ?1, position = 0 WHERE id = ?2",
+                params![frame_id, tab_id],
+            )
+            .map_err(|e| e.to_string())?;
+
+        Ok(frame_id)
+    }
+
+    pub fn reorder_tabs(&self, ordered_tab_ids: &[String]) {
+        for (idx, tid) in ordered_tab_ids.iter().enumerate() {
+            let _ = self.conn.execute(
+                "UPDATE tabs SET position = ?1 WHERE id = ?2",
+                params![idx as i32, tid],
+            );
+        }
+    }
+
     pub fn add_items_to_tab(&self, tab_id: &str, entries: &[(ItemKind, String, String)]) {
         let mut pos: i32 = self
             .conn
