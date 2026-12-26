@@ -13,17 +13,41 @@ pub struct Database {
     conn: Connection,
 }
 
-impl Database {
-    pub fn open_default() -> Result<Self, String> {
+pub fn app_data_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        let dir = base.join("Folio");
+        base.join("Folio")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(xdg).join("folio");
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("folio");
+        }
+        std::env::temp_dir().join("folio")
+    }
+}
+
+impl Database {
+    pub fn open_default() -> Result<Self, String> {
+        let dir = app_data_dir();
         fs::create_dir_all(&dir).map_err(|e| format!("Failed to create DB dir: {e}"))?;
         let path = dir.join("folio.db");
 
-        // One-time seamless migration from DeskFramesNative -> Folio
+        // One-time seamless migration from DeskFramesNative -> Folio on Windows
+        #[cfg(target_os = "windows")]
         if !path.exists() {
+            let base = std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
             let legacy_dir = base.join("DeskFramesNative");
             let legacy_db = legacy_dir.join("deskframes_native.db");
             if legacy_db.exists() {
@@ -472,6 +496,16 @@ impl Database {
             let _ = self.conn.execute(
                 "UPDATE tabs SET position = ?1 WHERE id = ?2",
                 params![idx as i32, tid],
+            );
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn reorder_items(&self, ordered_item_ids: &[String]) {
+        for (idx, iid) in ordered_item_ids.iter().enumerate() {
+            let _ = self.conn.execute(
+                "UPDATE items SET position = ?1 WHERE id = ?2",
+                params![idx as i32, iid],
             );
         }
     }

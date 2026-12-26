@@ -1,8 +1,8 @@
 [package]
 name = "folio"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
-description = "Folio — Ultra-lightweight pure Rust + Win32 + Direct2D desktop organizer"
+description = "Folio — Ultra-lightweight pure Rust desktop organizer (Windows & Linux)"
 
 [[bin]]
 name = "folio"
@@ -16,6 +16,8 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["clock"] }
 notify = "7"
 notify-debouncer-full = "0.4"
+
+[target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.58", features = [
     "Foundation_Numerics",
     "Win32_Foundation",
@@ -38,8 +40,19 @@ windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[build-dependencies]
+[target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+gdk = "0.18"
+gio = "0.18"
+glib = "0.18"
+gdk-pixbuf = "0.18"
+cairo-rs = "0.18"
+pango = "0.18"
+pangocairo = "0.18"
+libc = "0.2"
 
 [profile.release]
 opt-level = "s"

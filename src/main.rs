@@ -1,14 +1,32 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod db;
-mod icons;
 mod model;
+
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+fn main() {
+    linux::run();
+}
+
+#[cfg(target_os = "windows")]
+mod icons;
+#[cfg(target_os = "windows")]
 mod rename_dialog;
+#[cfg(target_os = "windows")]
 mod renderer;
+#[cfg(target_os = "windows")]
 mod shell;
+#[cfg(target_os = "windows")]
 mod shell_menu;
+#[cfg(target_os = "windows")]
 mod tray;
 
+#[cfg(target_os = "windows")]
+mod win_app {
+use crate::{rename_dialog, renderer, shell, shell_menu, tray};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -2990,7 +3008,7 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-fn main() {
+pub fn run() {
     // Single-instance guard so Windows startup + manual launch never spawn duplicates
     let _single_instance_mutex = unsafe {
         let m = CreateMutexW(None, false, w!("Local\\Folio_SingleInstance"));
@@ -3167,4 +3185,10 @@ fn main() {
         }
         CoUninitialize();
     }
+}
+}
+
+#[cfg(target_os = "windows")]
+fn main() {
+    win_app::run();
 }

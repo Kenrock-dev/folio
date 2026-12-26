@@ -133,11 +133,17 @@ pub struct FileMeta {
     pub size_bytes: Option<u64>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub locked: bool,
     pub hidden: bool,
     pub auto_arrange: bool,
+    #[serde(default = "default_true")]
+    pub show_system_icons: bool,
 }
 
 impl Default for AppSettings {
@@ -146,6 +152,7 @@ impl Default for AppSettings {
             locked: false,
             hidden: false,
             auto_arrange: false,
+            show_system_icons: true,
         }
     }
 }
