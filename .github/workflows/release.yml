@@ -97,6 +97,9 @@ jobs:
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
@@ -130,12 +133,25 @@ jobs:
               "publish/folio-linux-x86_64.tar.gz#folio-linux-x86_64.tar.gz (Linux x64)" \
               "publish/SHA256SUMS.txt#SHA256SUMS.txt" \
               --clobber
+            if [ -f RELEASE_NOTES.md ]; then
+              gh release edit "$TAG" --title "Folio $TAG" --notes-file RELEASE_NOTES.md
+            fi
           else
-            gh release create "$TAG" \
-              "publish/Folio-Setup.msi#Folio-Setup.msi (Windows x64 Installer)" \
-              "publish/folio.exe#folio.exe (Portable Windows x64)" \
-              "publish/folio-linux-x86_64.tar.gz#folio-linux-x86_64.tar.gz (Linux x64)" \
-              "publish/SHA256SUMS.txt#SHA256SUMS.txt" \
-              --title "Folio $TAG" \
-              --generate-notes
+            if [ -f RELEASE_NOTES.md ]; then
+              gh release create "$TAG" \
+                "publish/Folio-Setup.msi#Folio-Setup.msi (Windows x64 Installer)" \
+                "publish/folio.exe#folio.exe (Portable Windows x64)" \
+                "publish/folio-linux-x86_64.tar.gz#folio-linux-x86_64.tar.gz (Linux x64)" \
+                "publish/SHA256SUMS.txt#SHA256SUMS.txt" \
+                --title "Folio $TAG" \
+                --notes-file RELEASE_NOTES.md
+            else
+              gh release create "$TAG" \
+                "publish/Folio-Setup.msi#Folio-Setup.msi (Windows x64 Installer)" \
+                "publish/folio.exe#folio.exe (Portable Windows x64)" \
+                "publish/folio-linux-x86_64.tar.gz#folio-linux-x86_64.tar.gz (Linux x64)" \
+                "publish/SHA256SUMS.txt#SHA256SUMS.txt" \
+                --title "Folio $TAG" \
+                --generate-notes
+            fi
           fi
