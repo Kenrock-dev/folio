@@ -15,10 +15,11 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     FileOpenDialog, FOLDERID_Desktop, FOLDERID_PublicDesktop, IFileOpenDialog, IShellLinkW,
-    SHEmptyRecycleBinW, SHFileOperationW, SHGetKnownFolderPath, ShellExecuteW, ShellLink,
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT,
+    SHEmptyRecycleBinW, SHFileOperationW, SHGetKnownFolderPath, SHQueryRecycleBinW, ShellExecuteW,
+    ShellLink, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT,
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FO_DELETE, FO_MOVE, KF_FLAG_DEFAULT,
-    SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHFILEOPSTRUCTW, SIGDN_FILESYSPATH,
+    SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHFILEOPSTRUCTW, SHQUERYRBINFO,
+    SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetShellWindow, IsWindowVisible, SendMessageW, SW_SHOWNORMAL, WM_COMMAND,
@@ -491,6 +492,20 @@ pub fn empty_recycle_bin() {
             PCWSTR::null(),
             SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
         );
+    }
+}
+
+pub fn is_recycle_bin_empty() -> bool {
+    unsafe {
+        let mut info = SHQUERYRBINFO {
+            cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+            ..Default::default()
+        };
+        if SHQueryRecycleBinW(PCWSTR::null(), &mut info).is_ok() {
+            info.i64NumItems == 0
+        } else {
+            true
+        }
     }
 }
 

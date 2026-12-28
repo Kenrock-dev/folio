@@ -83,12 +83,12 @@ pub fn tab_pill_width(tab: &FenceTab) -> f32 {
 
 pub fn sorted_items_slice<'a>(
     items_slice: &'a [FenceItem],
-    view_mode: TabViewMode,
+    _view_mode: TabViewMode,
     sort: DetailSort,
     meta_map: &HashMap<String, FileMeta>,
 ) -> Vec<&'a FenceItem> {
     let mut items: Vec<&FenceItem> = items_slice.iter().collect();
-    if view_mode != TabViewMode::Details || sort.key == DetailSortKey::Position {
+    if sort.key == DetailSortKey::Position {
         return items;
     }
     items.sort_by(|a, b| {
@@ -1040,7 +1040,9 @@ impl D2DRenderer {
                             is_browsing || tab.portal_path.is_some(),
                             body_rc,
                             scroll,
+                            sort,
                             st.selected_fence_item_ids,
+                            st.file_meta,
                             &text_white,
                             &text_muted,
                         ),
@@ -1076,7 +1078,9 @@ impl D2DRenderer {
         is_browsing: bool,
         body: D2D_RECT_F,
         scroll: f32,
+        sort: DetailSort,
         selected_ids: &HashSet<String>,
+        meta_map: &HashMap<String, FileMeta>,
         text_white: &ID2D1SolidColorBrush,
         text_muted: &ID2D1SolidColorBrush,
     ) {
@@ -1106,7 +1110,8 @@ impl D2DRenderer {
         let cols = ((inner_w / GRID_TILE_W).floor() as usize).max(1);
         let cell_w = inner_w / (cols as f32);
 
-        for (idx, item) in items.iter().enumerate() {
+        let ordered = sorted_items_slice(items, TabViewMode::Grid, sort, meta_map);
+        for (idx, item) in ordered.iter().enumerate() {
             let col = idx % cols;
             let row = idx / cols;
             let ix = body.left + pad + (col as f32) * cell_w;

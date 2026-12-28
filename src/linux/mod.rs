@@ -306,6 +306,23 @@ impl App {
                 for t in &mut f.tabs {
                     if let Some(ref dir_str) = t.portal_path {
                         t.items = shell::scan_folder_entries(&t.id, Path::new(dir_str));
+                    } else {
+                        let mut missing_ids: Vec<String> = Vec::new();
+                        t.items.retain(|item| {
+                            if shell::is_virtual_shell_target(&item.target_path) {
+                                return true;
+                            }
+                            let p = Path::new(&item.target_path);
+                            if !p.exists() && p.parent().map(|par| par.exists()).unwrap_or(false) {
+                                missing_ids.push(item.id.clone());
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        for id in missing_ids {
+                            self.db.delete_item(&id);
+                        }
                     }
                 }
             }
@@ -936,6 +953,40 @@ impl App {
         None
     }
 
+    fn toggle_frame_rollup(&mut self, fi: usize) {
+        let Some(frame) = self.frames.get(fi).cloned() else {
+            return;
+        };
+        let was_rolled = frame.rolled_up;
+        let now_rolled = !was_rolled;
+        let old_h = if was_rolled { HEADER_H } else { frame.height };
+        let new_h = if now_rolled { HEADER_H } else { frame.height };
+        let delta_y = new_h - old_h;
+
+        self.frames[fi].rolled_up = now_rolled;
+        let updated_self = self.frames[fi].clone();
+        self.db.update_frame(&updated_self);
+
+        if delta_y.abs() > 0.5 {
+            let ax1 = frame.x;
+            let ax2 = frame.x + frame.width;
+            let old_bottom = frame.y + old_h;
+            for (idx, other) in self.frames.iter_mut().enumerate() {
+                if idx == fi {
+                    continue;
+                }
+                let horiz_overlap =
+                    other.x < ax2 - 16.0 && (other.x + other.width) > ax1 + 16.0;
+                if horiz_overlap && other.y >= old_bottom - 8.0 {
+                    other.y = (other.y + delta_y).max(0.0);
+                    let clone = other.clone();
+                    self.db.update_frame(&clone);
+                }
+            }
+        }
+        self.queue_draw();
+    }
+
     fn on_lbutton_down(&mut self, x: f32, y: f32, mods: ModifierType) -> DeferredDialog {
         let ctrl = mods.contains(ModifierType::CONTROL_MASK);
         let shift = mods.contains(ModifierType::SHIFT_MASK);
@@ -960,10 +1011,7 @@ impl App {
 
             if y <= frame.y + HEADER_H {
                 if x >= frame.x + frame.width - 34.0 {
-                    self.frames[fi].rolled_up = !self.frames[fi].rolled_up;
-                    let f = self.frames[fi].clone();
-                    self.db.update_frame(&f);
-                    self.queue_draw();
+                    self.toggle_frame_rollup(fi);
                     return DeferredDialog::None;
                 }
                 if x >= frame.x + frame.width - 78.0 {
@@ -1954,10 +2002,7 @@ impl App {
         if let Some(fi) = self.hit_test_frame(x, y) {
             let frame = self.frames[fi].clone();
             if y <= frame.y + HEADER_H {
-                self.frames[fi].rolled_up = !self.frames[fi].rolled_up;
-                let f = self.frames[fi].clone();
-                self.db.update_frame(&f);
-                self.queue_draw();
+                self.toggle_frame_rollup(fi);
                 return DeferredDialog::None;
             }
             if let Some(tab_id) = self.hit_test_tab_pill(&frame, x, y) {
@@ -2923,12 +2968,7 @@ fn build_frame_menu(app_rc: &Rc<RefCell<App>>, app: &App, fi: usize) -> gtk::Men
         let rc = Rc::clone(app_rc);
         mi_roll.connect_activate(move |_| {
             let mut a = rc.borrow_mut();
-            if let Some(f) = a.frames.get_mut(fi) {
-                f.rolled_up = !f.rolled_up;
-                let clone = f.clone();
-                a.db.update_frame(&clone);
-                a.queue_draw();
-            }
+            a.toggle_frame_rollup(fi);
         });
     }
     menu.append(&mi_roll);
@@ -3345,8 +3385,7 @@ pub fn run() {
             if changed {
                 if let Ok(mut a) = rc.try_borrow_mut() {
                     a.refresh_active_browse_folders();
-                    a.reload_desktop_icons();
-                    a.refresh_details_metadata();
+                    a.reload_all();
                     a.queue_draw();
                 }
             }

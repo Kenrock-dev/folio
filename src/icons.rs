@@ -81,14 +81,21 @@ impl IconCache {
         size: i32,
     ) -> Option<&ID2D1Bitmap> {
         let key = target_path.trim().to_ascii_lowercase();
+        let is_recycle_bin = key == crate::shell::SHELL_RECYCLE_BIN.to_ascii_lowercase();
         if !self.bitmaps.contains_key(&key) {
-            let bmp = if let Some((w, h, bgra)) = self.raw_cache.get(&key) {
-                create_d2d_bitmap(rt, bgra, *w, *h)
+            let bmp = if !is_recycle_bin {
+                if let Some((w, h, bgra)) = self.raw_cache.get(&key) {
+                    create_d2d_bitmap(rt, bgra, *w, *h)
+                } else if let Some((bgra, w, h)) = extract_icon_pixels(target_path, size) {
+                    let bmp = create_d2d_bitmap(rt, &bgra, w, h);
+                    self.raw_cache.insert(key.clone(), (w, h, bgra));
+                    self.dirty = true;
+                    bmp
+                } else {
+                    None
+                }
             } else if let Some((bgra, w, h)) = extract_icon_pixels(target_path, size) {
-                let bmp = create_d2d_bitmap(rt, &bgra, w, h);
-                self.raw_cache.insert(key.clone(), (w, h, bgra));
-                self.dirty = true;
-                bmp
+                create_d2d_bitmap(rt, &bgra, w, h)
             } else {
                 None
             };

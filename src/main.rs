@@ -49,16 +49,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, FindWindowExW, GetCursorPos, GetMessageW, GetShellWindow, GetSystemMetrics,
-    GetWindow, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SetCursor,
-    SetForegroundWindow, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, CS_DBLCLKS,
-    GW_HWNDPREV, HWND_BOTTOM, IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-    MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, SET_WINDOW_POS_FLAGS, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WINDOWPOS, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WM_XBUTTONUP,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
+    GetWindow, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
+    CS_DBLCLKS, GW_HWNDPREV, HWND_BOTTOM, IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
+    IDC_SIZEWE, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, SET_WINDOW_POS_FLAGS,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WINDOWPOS, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WM_WINDOWPOSCHANGED,
+    WM_WINDOWPOSCHANGING, WM_XBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::db::Database;
@@ -194,6 +194,7 @@ struct App {
     hovered_frame_id: Option<String>,
     hovered_tab_id: Option<String>,
     hovered_desktop_drop_id: Option<String>,
+    recycle_bin_empty: bool,
     _watcher: Option<Debouncer<RecommendedWatcher, RecommendedCache>>,
 }
 
@@ -278,6 +279,24 @@ impl App {
                 for t in &mut f.tabs {
                     if let Some(ref dir_str) = t.portal_path {
                         t.items = shell::scan_folder_entries(&t.id, Path::new(dir_str));
+                    } else {
+                        // Prune items whose file/folder was deleted on disk while its parent still exists
+                        let mut missing_ids: Vec<String> = Vec::new();
+                        t.items.retain(|item| {
+                            if shell::is_virtual_shell_target(&item.target_path) {
+                                return true;
+                            }
+                            let p = Path::new(&item.target_path);
+                            if !p.exists() && p.parent().map(|par| par.exists()).unwrap_or(false) {
+                                missing_ids.push(item.id.clone());
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        for id in missing_ids {
+                            self.db.delete_item(&id);
+                        }
                     }
                 }
             }
@@ -456,7 +475,18 @@ impl App {
     fn refresh_details_metadata(&mut self) {
         for f in &self.frames {
             for t in &f.tabs {
-                if t.view_mode == TabViewMode::Details {
+                let needs_meta = t.view_mode == TabViewMode::Details
+                    || self
+                        .tab_sorts
+                        .get(&t.id)
+                        .map(|s| {
+                            matches!(
+                                s.key,
+                                DetailSortKey::Modified | DetailSortKey::Type | DetailSortKey::Size
+                            )
+                        })
+                        .unwrap_or(false);
+                if needs_meta {
                     for item in &t.items {
                         let key = item.target_path.to_ascii_lowercase();
                         self.file_meta
@@ -766,7 +796,9 @@ impl App {
                     return None;
                 }
                 let idx = (row as usize) * cols + (col as usize);
-                active_items
+                let sort = self.tab_sorts.get(&tab.id).copied().unwrap_or_default();
+                let ordered = sorted_items_slice(active_items, tab.view_mode, sort, &self.file_meta);
+                ordered
                     .get(idx)
                     .map(|i| (i.id.clone(), tab.id.clone(), i.label.clone(), i.target_path.clone()))
             }
@@ -783,6 +815,49 @@ impl App {
                     .map(|i| (i.id.clone(), tab.id.clone(), i.label.clone(), i.target_path.clone()))
             }
         }
+    }
+
+    fn hit_test_fence_insert_index(&self, frame: &FenceFrame, x: f32, y: f32) -> Option<(String, usize)> {
+        if frame.rolled_up {
+            return None;
+        }
+        let body_top = self.frame_body_top(frame);
+        if y < body_top || y > frame.y + frame.height {
+            return None;
+        }
+        let tab = frame
+            .tabs
+            .iter()
+            .find(|t| t.id == frame.active_tab_id)
+            .or_else(|| frame.tabs.first())?;
+        if tab.portal_path.is_some() || self.is_tab_browsing(&tab.id) {
+            return None;
+        }
+        let scroll = self.tab_scrolls.get(&tab.id).copied().unwrap_or(0.0);
+        let count = tab.items.len();
+
+        let idx = match tab.view_mode {
+            TabViewMode::Grid => {
+                let pad = 8.0f32;
+                let inner_w = (frame.width - pad * 2.0).max(GRID_TILE_W);
+                let cols = ((inner_w / GRID_TILE_W).floor() as usize).max(1);
+                let cell_w = inner_w / (cols as f32);
+                let rel_x = (x - (frame.x + pad)).max(0.0);
+                let rel_y = (y + scroll - (body_top + pad)).max(0.0);
+                let col_f = rel_x / cell_w;
+                let col = (col_f.floor() as usize).min(cols.saturating_sub(1));
+                let row = (rel_y / GRID_TILE_H).floor() as usize;
+                let right_half = (col_f - (col as f32)) >= 0.5;
+                let slot = row * cols + col + if right_half { 1 } else { 0 };
+                slot.min(count)
+            }
+            TabViewMode::Details => {
+                let rel_y = (y + scroll - (body_top + DETAIL_HEADER_H)).max(0.0);
+                let slot = (rel_y / DETAIL_ROW_H).round() as usize;
+                slot.min(count)
+            }
+        };
+        Some((tab.id.clone(), idx))
     }
 
     fn hit_test_desktop_icon(&self, x: f32, y: f32) -> Option<usize> {
@@ -822,6 +897,40 @@ impl App {
         None
     }
 
+    fn toggle_frame_rollup(&mut self, fi: usize) {
+        let Some(frame) = self.frames.get(fi).cloned() else {
+            return;
+        };
+        let was_rolled = frame.rolled_up;
+        let now_rolled = !was_rolled;
+        let old_h = if was_rolled { HEADER_H } else { frame.height };
+        let new_h = if now_rolled { HEADER_H } else { frame.height };
+        let delta_y = new_h - old_h;
+
+        self.frames[fi].rolled_up = now_rolled;
+        let updated_self = self.frames[fi].clone();
+        self.db.update_frame(&updated_self);
+
+        if delta_y.abs() > 0.5 {
+            let ax1 = frame.x;
+            let ax2 = frame.x + frame.width;
+            let old_bottom = frame.y + old_h;
+            for (idx, other) in self.frames.iter_mut().enumerate() {
+                if idx == fi {
+                    continue;
+                }
+                let horiz_overlap =
+                    other.x < ax2 - 16.0 && (other.x + other.width) > ax1 + 16.0;
+                if horiz_overlap && other.y >= old_bottom - 8.0 {
+                    other.y = (other.y + delta_y).max(0.0);
+                    let clone = other.clone();
+                    self.db.update_frame(&clone);
+                }
+            }
+        }
+        self.repaint();
+    }
+
     fn on_lbutton_down(&mut self, x: f32, y: f32) {
         if let Some(fi) = self.hit_test_frame(x, y) {
             self.selected_desktop_ids.clear();
@@ -847,10 +956,7 @@ impl App {
             if y <= frame.y + HEADER_H {
                 // Roll-up button
                 if x >= frame.x + frame.width - 34.0 {
-                    self.frames[fi].rolled_up = !self.frames[fi].rolled_up;
-                    let f = self.frames[fi].clone();
-                    self.db.update_frame(&f);
-                    self.repaint();
+                    self.toggle_frame_rollup(fi);
                     return;
                 }
                 // View mode toggle button (Grid / List)
@@ -1666,6 +1772,47 @@ impl App {
                         }
                         self.selected_fence_item_ids.clear();
                         self.reload_all();
+                    } else if let Some((_, insert_idx)) =
+                        self.hit_test_fence_insert_index(&frame, x, y)
+                    {
+                        if let Some(tab) = frame.tabs.iter().find(|t| t.id == source_tab_id) {
+                            let sort = self.tab_sorts.get(&tab.id).copied().unwrap_or_default();
+                            let ordered: Vec<String> = sorted_items_slice(
+                                &tab.items,
+                                tab.view_mode,
+                                sort,
+                                &self.file_meta,
+                            )
+                            .iter()
+                            .map(|i| i.id.clone())
+                            .collect();
+
+                            let dragged_in_order: Vec<String> = ordered
+                                .iter()
+                                .filter(|id| item_ids.contains(id))
+                                .cloned()
+                                .collect();
+                            let mut remaining: Vec<String> = Vec::with_capacity(ordered.len());
+                            let mut adjusted_insert = insert_idx.min(ordered.len());
+                            for (idx, id) in ordered.iter().enumerate() {
+                                if item_ids.contains(id) {
+                                    if idx < insert_idx {
+                                        adjusted_insert = adjusted_insert.saturating_sub(1);
+                                    }
+                                } else {
+                                    remaining.push(id.clone());
+                                }
+                            }
+                            let pos = adjusted_insert.min(remaining.len());
+                            let mut new_order = Vec::with_capacity(ordered.len());
+                            new_order.extend_from_slice(&remaining[..pos]);
+                            new_order.extend(dragged_in_order);
+                            new_order.extend_from_slice(&remaining[pos..]);
+
+                            self.tab_sorts.remove(&source_tab_id);
+                            self.db.reorder_items(&new_order);
+                            self.reload_all();
+                        }
                     }
                 } else if let Some(drop_target) = self.hit_test_desktop_drop_target(x, y, &[]) {
                     // Dragged from fence directly onto Recycle Bin or a Desktop Folder!
@@ -1829,10 +1976,7 @@ impl App {
         if let Some(fi) = self.hit_test_frame(x, y) {
             let frame = self.frames[fi].clone();
             if y <= frame.y + HEADER_H {
-                self.frames[fi].rolled_up = !self.frames[fi].rolled_up;
-                let f = self.frames[fi].clone();
-                self.db.update_frame(&f);
-                self.repaint();
+                self.toggle_frame_rollup(fi);
                 return;
             }
             if let Some(tab_id) = self.hit_test_tab_pill(&frame, x, y) {
@@ -2183,6 +2327,8 @@ impl App {
                 self.repaint();
             }
             Some(5) => {
+                self.icons.invalidate(shell::SHELL_RECYCLE_BIN);
+                self.recycle_bin_empty = shell::is_recycle_bin_empty();
                 self.reload_all();
                 self.repaint();
             }
@@ -2402,6 +2548,25 @@ impl App {
             );
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
 
+            let sort_choices: &[(&str, DetailSort)] = &[
+                ("Custom (Drag to Reorder)", DetailSort { key: DetailSortKey::Position, asc: true }),
+                ("Name (A → Z)", DetailSort { key: DetailSortKey::Name, asc: true }),
+                ("Name (Z → A)", DetailSort { key: DetailSortKey::Name, asc: false }),
+                ("Date Modified (Newest First)", DetailSort { key: DetailSortKey::Modified, asc: false }),
+                ("Date Modified (Oldest First)", DetailSort { key: DetailSortKey::Modified, asc: true }),
+                ("Type (A → Z)", DetailSort { key: DetailSortKey::Type, asc: true }),
+                ("Size (Largest First)", DetailSort { key: DetailSortKey::Size, asc: false }),
+            ];
+            let cur_sort = self.tab_sorts.get(tab_id).copied().unwrap_or_default();
+            if let Ok(sort_sub) = CreatePopupMenu() {
+                for (idx, &(label, val)) in sort_choices.iter().enumerate() {
+                    let w_lbl = shell::to_wide_null(label);
+                    let flags = MF_STRING | if cur_sort == val { MF_CHECKED } else { Default::default() };
+                    let _ = AppendMenuW(sort_sub, flags, 400 + idx, PCWSTR(w_lbl.as_ptr()));
+                }
+                let _ = AppendMenuW(hmenu, MF_POPUP, sort_sub.0 as usize, w!("Sort By"));
+            }
+
             if let Ok(color_sub) = CreatePopupMenu() {
                 for (idx, &(name, hex)) in TAB_ACCENT_PRESETS.iter().enumerate() {
                     let w_name = shell::to_wide_null(name);
@@ -2475,6 +2640,25 @@ impl App {
                     self.refresh_details_metadata();
                     self.repaint();
                 }
+            }
+            Some(c) if (400..407).contains(&c) => {
+                let choices = [
+                    DetailSort { key: DetailSortKey::Position, asc: true },
+                    DetailSort { key: DetailSortKey::Name, asc: true },
+                    DetailSort { key: DetailSortKey::Name, asc: false },
+                    DetailSort { key: DetailSortKey::Modified, asc: false },
+                    DetailSort { key: DetailSortKey::Modified, asc: true },
+                    DetailSort { key: DetailSortKey::Type, asc: true },
+                    DetailSort { key: DetailSortKey::Size, asc: false },
+                ];
+                let val = choices[(c - 400) as usize];
+                if val.key == DetailSortKey::Position {
+                    self.tab_sorts.remove(tab_id);
+                } else {
+                    self.tab_sorts.insert(tab_id.to_string(), val);
+                }
+                self.refresh_details_metadata();
+                self.repaint();
             }
             Some(c) if (100..100 + TAB_ACCENT_PRESETS.len() as u32).contains(&c) => {
                 let hex = TAB_ACCENT_PRESETS[(c - 100) as usize].1;
@@ -2570,6 +2754,26 @@ impl App {
                 let _ = AppendMenuW(hmenu, MF_POPUP, color_sub.0 as usize, w!("Frame Color"));
             }
 
+            let active_tid_for_sort = frame.active_tab_id.clone();
+            let cur_sort = self.tab_sorts.get(&active_tid_for_sort).copied().unwrap_or_default();
+            let sort_choices: &[(&str, DetailSort)] = &[
+                ("Custom (Drag to Reorder)", DetailSort { key: DetailSortKey::Position, asc: true }),
+                ("Name (A → Z)", DetailSort { key: DetailSortKey::Name, asc: true }),
+                ("Name (Z → A)", DetailSort { key: DetailSortKey::Name, asc: false }),
+                ("Date Modified (Newest First)", DetailSort { key: DetailSortKey::Modified, asc: false }),
+                ("Date Modified (Oldest First)", DetailSort { key: DetailSortKey::Modified, asc: true }),
+                ("Type (A → Z)", DetailSort { key: DetailSortKey::Type, asc: true }),
+                ("Size (Largest First)", DetailSort { key: DetailSortKey::Size, asc: false }),
+            ];
+            if let Ok(sort_sub) = CreatePopupMenu() {
+                for (idx, &(label, val)) in sort_choices.iter().enumerate() {
+                    let w_lbl = shell::to_wide_null(label);
+                    let flags = MF_STRING | if cur_sort == val { MF_CHECKED } else { Default::default() };
+                    let _ = AppendMenuW(sort_sub, flags, 400 + idx, PCWSTR(w_lbl.as_ptr()));
+                }
+                let _ = AppendMenuW(hmenu, MF_POPUP, sort_sub.0 as usize, w!("Sort By"));
+            }
+
             if let Ok(op_sub) = CreatePopupMenu() {
                 for (idx, &(name, val)) in opacities.iter().enumerate() {
                     let w_name = shell::to_wide_null(name);
@@ -2611,10 +2815,7 @@ impl App {
                 }
             }
             Some(2) => {
-                self.frames[fi].rolled_up = !self.frames[fi].rolled_up;
-                let f = self.frames[fi].clone();
-                self.db.update_frame(&f);
-                self.repaint();
+                self.toggle_frame_rollup(fi);
             }
             Some(4) => {
                 let picked =
@@ -2670,6 +2871,26 @@ impl App {
                 self.frames[fi].tint_color = FRAME_TINT_PRESETS[(c - 200) as usize].1;
                 let f = self.frames[fi].clone();
                 self.db.update_frame(&f);
+                self.repaint();
+            }
+            Some(c) if (400..407).contains(&c) => {
+                let choices = [
+                    DetailSort { key: DetailSortKey::Position, asc: true },
+                    DetailSort { key: DetailSortKey::Name, asc: true },
+                    DetailSort { key: DetailSortKey::Name, asc: false },
+                    DetailSort { key: DetailSortKey::Modified, asc: false },
+                    DetailSort { key: DetailSortKey::Modified, asc: true },
+                    DetailSort { key: DetailSortKey::Type, asc: true },
+                    DetailSort { key: DetailSortKey::Size, asc: false },
+                ];
+                let val = choices[(c - 400) as usize];
+                let active_tid = frame.active_tab_id.clone();
+                if val.key == DetailSortKey::Position {
+                    self.tab_sorts.remove(&active_tid);
+                } else {
+                    self.tab_sorts.insert(active_tid, val);
+                }
+                self.refresh_details_metadata();
                 self.repaint();
             }
             Some(c) if (300..300 + opacities.len() as u32).contains(&c) => {
@@ -3009,8 +3230,8 @@ unsafe extern "system" fn wnd_proc(
             APP.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
-                        app.reload_desktop_icons();
-                        app.refresh_details_metadata();
+                        app.refresh_active_browse_folders();
+                        app.reload_all();
                         app.repaint();
                     }
                 }
@@ -3038,7 +3259,25 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER => {
+            if wparam.0 == 1 {
+                let now_empty = shell::is_recycle_bin_empty();
+                APP.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(app) = guard.as_mut() {
+                            if app.recycle_bin_empty != now_empty {
+                                app.recycle_bin_empty = now_empty;
+                                app.icons.invalidate(shell::SHELL_RECYCLE_BIN);
+                                app.repaint();
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, 1);
             tray::remove_tray_icon(hwnd);
             shell::restore_native_desktop_icons_if_hidden();
             PostQuitMessage(0);
@@ -3199,11 +3438,13 @@ pub fn run() {
         hovered_frame_id: None,
         hovered_tab_id: None,
         hovered_desktop_drop_id: None,
+        recycle_bin_empty: shell::is_recycle_bin_empty(),
         _watcher: watcher,
     };
     app.reload_all();
 
     unsafe {
+        let _ = SetTimer(hwnd, 1, 2000, None);
         let _ = SetWindowPos(hwnd, HWND_BOTTOM, vx, vy, vw, vh, SWP_NOACTIVATE);
         ensure_overlay_above_shell(hwnd);
         if !app.settings.hidden {

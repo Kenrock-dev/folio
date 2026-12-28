@@ -1,18 +1,17 @@
-## Folio v0.2.0 — Native Linux Support + In-Frame Reordering & Sorting
+## Folio v0.2.2 — Windows & Linux Feature Parity + Quality-of-Life Fixes
 
 ### What's New
 
-- **Native Linux Port (GTK3 + Cairo + Pango):**
-  - Ultra-lightweight ~2 MB native Linux binary with zero Electron/WebView overhead and near-zero idle CPU.
-  - Transparent desktop-layer overlay with automatic **Wayland `wlr-layer-shell`** bottom-layer support and **XWayland `_NET_WM_WINDOW_TYPE_DESKTOP`** fallback (Cinnamon, GNOME, KDE, XFCE, MATE, Sway, Hyprland).
-  - Native `.desktop` application parsing & launching, GIO/IconTheme icon extraction with persistent disk cache (`~/.local/share/folio/icon_cache.bin`), FreeDesktop Trash integration, `gsettings` native desktop icon hide/restore, AppIndicator3 system tray, and XDG autostart (`~/.config/autostart/folio.desktop`).
-  - Includes `install-linux.sh` for one-command per-user install (`~/.local/bin/folio`, Start Menu launcher, and Start on Login).
-  - Optional `--windowed` flag (`FOLIO_WINDOWED=1`) to run inside a normal movable window.
-- **In-Frame Drag-to-Reorder & `Sort By ›` Menu (Linux):**
-  - Drag single or multi-selected items inside any frame tab to reposition them with a live insertion indicator bar (saved to SQLite).
-  - Right-click any frame or tab → **Sort By ›** to sort in both Grid and Details views (Custom Order, Name A–Z / Z–A, Date Modified, Type, Size).
-- **Hide/Show System Icons Toggle (Linux):**
-  - Show or hide **Computer** and **Trash** icons anytime from the desktop right-click menu or system tray.
+- **Stacked Frame Roll-Up Auto-Reflow (Windows & Linux):**
+  - Rolling up or expanding a frame now automatically shifts any frames stacked underneath it in the same column up or down by the exact height difference, preserving your spacing with zero overlap.
+- **In-Frame Drag-to-Reorder & `Sort By ›` Menu (Windows & Linux):**
+  - Full Windows parity with Linux: drag single or multi-selected items inside any frame tab (Grid or Details view) to reposition them (saved to SQLite), or right-click any frame/tab → **Sort By ›** (Custom Order, Name A–Z / Z–A, Date Modified, Type, Size).
+- **Automatic Pruning of Deleted Frame Items (Windows & Linux):**
+  - Files or folders deleted externally (via File Explorer, Rusty Files, or native Shell context menu) now vanish from frames automatically without leaving stale entries, while keeping items on unplugged external drives safe.
+- **Live Recycle Bin Icon Sync (Windows):**
+  - The Recycle Bin icon is no longer stuck on a stale disk-cached bitmap and now automatically updates between empty and full via a lightweight `SHQueryRecycleBinW` check (0% idle CPU).
+- **Magic Sort (Windows & Linux):**
+  - One-click **Magic Sort** for organizing desktop icons into default **Files and Folders** / **Workspace** frames.
 
 ### Downloads
 
@@ -29,6 +28,3 @@ cd folio-linux-x86_64
 ./install-linux.sh
 ```
 *(Requires GTK3 runtime libraries: `libgtk-3-0`, `libcairo2`, `libpango-1.0-0`, `libgdk-pixbuf-2.0-0`, and optionally `libayatana-appindicator3-1` for the system tray.)*
-
-### Windows Compatibility
-Windows builds remain 100% native Win32 + Direct2D + DirectWrite with zero Linux dependencies and full backwards compatibility with existing `folio.db` databases.
