@@ -72,8 +72,8 @@ use crate::renderer::{
     DETAIL_HEADER_H, DETAIL_ROW_H, GRID_TILE_H, GRID_TILE_W, HEADER_H, TABBAR_H,
 };
 use crate::tray::{
-    CMD_TRAY_AUTO_ARRANGE, CMD_TRAY_HIDE, CMD_TRAY_LOCK, CMD_TRAY_NEW_FRAME, CMD_TRAY_QUIT,
-    CMD_TRAY_STARTUP, CMD_TRAY_TOGGLE_WIN_ICONS, WM_DESKTOP_CHANGED, WM_TRAYICON,
+    CMD_TRAY_AUTO_ARRANGE, CMD_TRAY_HIDE, CMD_TRAY_LOCK, CMD_TRAY_MAGIC_SORT, CMD_TRAY_NEW_FRAME,
+    CMD_TRAY_QUIT, CMD_TRAY_STARTUP, CMD_TRAY_TOGGLE_WIN_ICONS, WM_DESKTOP_CHANGED, WM_TRAYICON,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2082,6 +2082,7 @@ impl App {
             let _ = AppendMenuW(hmenu, MF_STRING, 1, w!("New Frame Here"));
             let _ = AppendMenuW(hmenu, MF_STRING, 8, w!("New Folder Portal..."));
             shell_menu::set_menu_item_icon(hmenu, 8, "folder", true);
+            let _ = AppendMenuW(hmenu, MF_STRING, 9, w!("Magic Sort Icons"));
             shell_menu::append_new_submenu(hmenu);
 
             let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -2148,6 +2149,13 @@ impl App {
                     let _ = self
                         .db
                         .create_portal_frame(&name, &dir_str, x, y, 440.0, 320.0);
+                    self.reload_all();
+                    self.repaint();
+                }
+            }
+            Some(9) => {
+                let icons = self.desktop_icons.clone();
+                if self.db.magic_sort_icons(&icons) > 0 {
                     self.reload_all();
                     self.repaint();
                 }
@@ -2219,6 +2227,16 @@ impl App {
         if deletable_count > 0 {
             items.push((0, String::new(), false));
             items.push((
+                5,
+                if deletable_count > 1 {
+                    format!("Magic Sort {deletable_count} Selected Icons")
+                } else {
+                    "Magic Sort to Frame".into()
+                },
+                false,
+            ));
+            items.push((0, String::new(), false));
+            items.push((
                 4,
                 if deletable_count > 1 {
                     format!("Move {deletable_count} Items to Recycle Bin")
@@ -2237,6 +2255,19 @@ impl App {
                 self.repaint();
             }
             Some(3) => shell::open_file_location(&icon.target_path),
+            Some(5) => {
+                let selected: Vec<DesktopIcon> = self
+                    .desktop_icons
+                    .iter()
+                    .filter(|i| self.selected_desktop_ids.contains(&i.id) && !i.is_system)
+                    .cloned()
+                    .collect();
+                if self.db.magic_sort_icons(&selected) > 0 {
+                    self.selected_desktop_ids.clear();
+                    self.reload_all();
+                    self.repaint();
+                }
+            }
             Some(4) => {
                 let targets: Vec<(String, String)> = self
                     .desktop_icons
@@ -2671,6 +2702,15 @@ impl App {
                 self.db.save_settings(&self.settings);
                 self.reload_all();
                 self.repaint();
+            }
+            CMD_TRAY_MAGIC_SORT => {
+                let icons = self.desktop_icons.clone();
+                if self.db.magic_sort_icons(&icons) > 0 {
+                    self.settings.hidden = false;
+                    self.db.save_settings(&self.settings);
+                    self.reload_all();
+                    self.repaint();
+                }
             }
             CMD_TRAY_LOCK => {
                 self.settings.locked = !self.settings.locked;

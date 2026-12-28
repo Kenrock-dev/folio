@@ -25,8 +25,9 @@ use crate::linux::renderer::{
     DETAIL_HEADER_H, DETAIL_ROW_H, GRID_TILE_H, GRID_TILE_W, HEADER_H, TABBAR_H,
 };
 use crate::linux::tray::{
-    TrayIcon, CMD_TRAY_AUTO_ARRANGE, CMD_TRAY_HIDE, CMD_TRAY_LOCK, CMD_TRAY_NEW_FRAME,
-    CMD_TRAY_QUIT, CMD_TRAY_SHOW_SYSTEM_ICONS, CMD_TRAY_STARTUP, CMD_TRAY_TOGGLE_NATIVE_ICONS,
+    TrayIcon, CMD_TRAY_AUTO_ARRANGE, CMD_TRAY_HIDE, CMD_TRAY_LOCK, CMD_TRAY_MAGIC_SORT,
+    CMD_TRAY_NEW_FRAME, CMD_TRAY_QUIT, CMD_TRAY_SHOW_SYSTEM_ICONS, CMD_TRAY_STARTUP,
+    CMD_TRAY_TOGGLE_NATIVE_ICONS,
 };
 use crate::model::{
     AppSettings, DesktopIcon, DetailSort, DetailSortKey, FenceFrame, FenceItem, FileMeta,
@@ -2362,6 +2363,20 @@ fn build_empty_desktop_menu(app_rc: &Rc<RefCell<App>>, app: &App, x: f32, y: f32
     }
     menu.append(&mi_portal);
 
+    let mi_magic = gtk::MenuItem::with_label("Magic Sort Icons");
+    {
+        let rc = Rc::clone(app_rc);
+        mi_magic.connect_activate(move |_| {
+            let mut a = rc.borrow_mut();
+            let icons = a.desktop_icons.clone();
+            if a.db.magic_sort_icons(&icons) > 0 {
+                a.reload_all();
+                a.queue_draw();
+            }
+        });
+    }
+    menu.append(&mi_magic);
+
     {
         let rc = Rc::clone(app_rc);
         add_new_submenu(&menu, move |kind| {
@@ -2509,6 +2524,30 @@ fn build_desktop_icon_menu(
         .count();
 
     if deletable_count > 0 {
+        menu.append(&gtk::SeparatorMenuItem::new());
+        let sort_label = if deletable_count > 1 {
+            format!("Magic Sort {deletable_count} Selected Icons")
+        } else {
+            "Magic Sort to Frame".into()
+        };
+        let mi_sort = gtk::MenuItem::with_label(&sort_label);
+        let rc = Rc::clone(app_rc);
+        mi_sort.connect_activate(move |_| {
+            let mut a = rc.borrow_mut();
+            let selected: Vec<DesktopIcon> = a
+                .desktop_icons
+                .iter()
+                .filter(|i| a.selected_desktop_ids.contains(&i.id) && !i.is_system)
+                .cloned()
+                .collect();
+            if a.db.magic_sort_icons(&selected) > 0 {
+                a.selected_desktop_ids.clear();
+                a.reload_all();
+                a.queue_draw();
+            }
+        });
+        menu.append(&mi_sort);
+
         menu.append(&gtk::SeparatorMenuItem::new());
         let label = if deletable_count > 1 {
             format!("Move {deletable_count} Items to Trash")
@@ -2921,6 +2960,20 @@ fn build_frame_menu(app_rc: &Rc<RefCell<App>>, app: &App, fi: usize) -> gtk::Men
     }
     menu.append(&mi_portal);
 
+    let mi_magic = gtk::MenuItem::with_label("Magic Sort Icons");
+    {
+        let rc = Rc::clone(app_rc);
+        mi_magic.connect_activate(move |_| {
+            let mut a = rc.borrow_mut();
+            let icons = a.desktop_icons.clone();
+            if a.db.magic_sort_icons(&icons) > 0 {
+                a.reload_all();
+                a.queue_draw();
+            }
+        });
+    }
+    menu.append(&mi_magic);
+
     {
         let rc = Rc::clone(app_rc);
         let active_tid = frame.active_tab_id.clone();
@@ -3036,6 +3089,16 @@ fn handle_tray_command(app_rc: &Rc<RefCell<App>>, cmd: u32) {
             a.window.show_all();
             a.reload_all();
             a.queue_draw();
+        }
+        CMD_TRAY_MAGIC_SORT => {
+            let icons = a.desktop_icons.clone();
+            if a.db.magic_sort_icons(&icons) > 0 {
+                a.settings.hidden = false;
+                a.db.save_settings(&a.settings);
+                a.window.show_all();
+                a.reload_all();
+                a.queue_draw();
+            }
         }
         CMD_TRAY_LOCK => {
             a.settings.locked = !a.settings.locked;

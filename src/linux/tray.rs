@@ -13,6 +13,7 @@ pub const CMD_TRAY_TOGGLE_NATIVE_ICONS: u32 = 1005;
 pub const CMD_TRAY_QUIT: u32 = 1006;
 pub const CMD_TRAY_STARTUP: u32 = 1007;
 pub const CMD_TRAY_SHOW_SYSTEM_ICONS: u32 = 1008;
+pub const CMD_TRAY_MAGIC_SORT: u32 = 1009;
 
 type AppIndicatorNewFn =
     unsafe extern "C" fn(*const c_char, *const c_char, c_int) -> *mut c_void;
@@ -153,6 +154,7 @@ where
     };
 
     add_item("New Frame", CMD_TRAY_NEW_FRAME);
+    add_item("Magic Sort Desktop Icons", CMD_TRAY_MAGIC_SORT);
     add_check("Lock Layout", settings.locked, CMD_TRAY_LOCK);
     add_check("Hide All Frames & Icons", settings.hidden, CMD_TRAY_HIDE);
     add_check(

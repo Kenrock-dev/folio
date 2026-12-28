@@ -6,7 +6,7 @@ use rusqlite::{params, Connection};
 use uuid::Uuid;
 
 use crate::model::{
-    AppSettings, FenceFrame, FenceItem, FenceTab, ItemKind, TabViewMode, TAB_ACCENTS,
+    AppSettings, DesktopIcon, FenceFrame, FenceItem, FenceTab, ItemKind, TabViewMode, TAB_ACCENTS,
 };
 
 pub struct Database {
@@ -137,7 +137,22 @@ impl Database {
             return Ok(());
         }
 
-        let _ = self.create_frame("Workspace", 460.0, 64.0, 440.0, 320.0)?;
+        let _ = self.create_frame_with_tabs(
+            "Files and Folders",
+            460.0,
+            64.0,
+            440.0,
+            320.0,
+            &[("Files", TAB_ACCENTS[0]), ("Folders", TAB_ACCENTS[1])],
+        )?;
+        let _ = self.create_frame_with_tabs(
+            "Workspace",
+            460.0,
+            404.0,
+            440.0,
+            320.0,
+            &[("Favourites", TAB_ACCENTS[2])],
+        )?;
         Ok(())
     }
 
@@ -258,16 +273,24 @@ impl Database {
         Ok(frames)
     }
 
-    pub fn create_frame(
+    pub fn create_frame_with_tabs(
         &self,
         title: &str,
         x: f32,
         y: f32,
         width: f32,
         height: f32,
-    ) -> Result<String, String> {
+        tabs: &[(&str, u32)],
+    ) -> Result<(String, Vec<String>), String> {
         let frame_id = Uuid::new_v4().to_string();
-        let tab_id = Uuid::new_v4().to_string();
+        let tab_specs: Vec<(&str, u32)> = if tabs.is_empty() {
+            vec![("General", TAB_ACCENTS[0])]
+        } else {
+            tabs.to_vec()
+        };
+        let tab_ids: Vec<String> = (0..tab_specs.len())
+            .map(|_| Uuid::new_v4().to_string())
+            .collect();
         let max_z: i32 = self
             .conn
             .query_row("SELECT COALESCE(MAX(z_order) + 1, 0) FROM frames", [], |r| {
@@ -279,18 +302,39 @@ impl Database {
             .execute(
                 "INSERT INTO frames (id, title, x, y, width, height, active_tab_id, rolled_up, opacity, z_order)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0.72, ?8)",
-                params![frame_id, title, x as f64, y as f64, width as f64, height as f64, tab_id, max_z],
+                params![frame_id, title, x as f64, y as f64, width as f64, height as f64, tab_ids[0], max_z],
             )
             .map_err(|e| e.to_string())?;
 
-        self.conn
-            .execute(
-                "INSERT INTO tabs (id, frame_id, label, accent_color, view_mode, position)
-                 VALUES (?1, ?2, 'General', ?3, 'grid', 0)",
-                params![tab_id, frame_id, TAB_ACCENTS[0] as i64],
-            )
-            .map_err(|e| e.to_string())?;
+        for (idx, ((label, accent), tab_id)) in tab_specs.iter().zip(tab_ids.iter()).enumerate() {
+            self.conn
+                .execute(
+                    "INSERT INTO tabs (id, frame_id, label, accent_color, view_mode, position)
+                     VALUES (?1, ?2, ?3, ?4, 'grid', ?5)",
+                    params![tab_id, frame_id, label, *accent as i64, idx as i32],
+                )
+                .map_err(|e| e.to_string())?;
+        }
 
+        Ok((frame_id, tab_ids))
+    }
+
+    pub fn create_frame(
+        &self,
+        title: &str,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> Result<String, String> {
+        let (frame_id, _) = self.create_frame_with_tabs(
+            title,
+            x,
+            y,
+            width,
+            height,
+            &[("General", TAB_ACCENTS[0])],
+        )?;
         Ok(frame_id)
     }
 
@@ -528,6 +572,121 @@ impl Database {
             );
             pos += 1;
         }
+    }
+
+    pub fn magic_sort_icons(&self, icons: &[DesktopIcon]) -> usize {
+        let mut file_entries = Vec::new();
+        let mut folder_entries = Vec::new();
+        let mut shortcut_entries = Vec::new();
+
+        for icon in icons {
+            if icon.is_system || icon.kind == ItemKind::System {
+                continue;
+            }
+            let entry = (icon.kind, icon.label.clone(), icon.target_path.clone());
+            match icon.kind {
+                ItemKind::File => file_entries.push(entry),
+                ItemKind::Folder => folder_entries.push(entry),
+                ItemKind::Shortcut => shortcut_entries.push(entry),
+                ItemKind::System => {}
+            }
+        }
+
+        let total = file_entries.len() + folder_entries.len() + shortcut_entries.len();
+        if total == 0 {
+            return 0;
+        }
+
+        let frames = self.load_frames().unwrap_or_default();
+
+        let (files_tab_id, folders_tab_id) = if let Some(ff) = frames
+            .iter()
+            .find(|f| f.title.trim().eq_ignore_ascii_case("files and folders"))
+        {
+            let files_id = ff
+                .tabs
+                .iter()
+                .find(|t| {
+                    t.portal_path.is_none()
+                        && matches!(t.label.trim().to_ascii_lowercase().as_str(), "files" | "file")
+                })
+                .map(|t| t.id.clone())
+                .or_else(|| self.create_tab(&ff.id, "Files", TAB_ACCENTS[0]).ok());
+
+            let folders_id = ff
+                .tabs
+                .iter()
+                .find(|t| {
+                    t.portal_path.is_none()
+                        && matches!(
+                            t.label.trim().to_ascii_lowercase().as_str(),
+                            "folders" | "folder"
+                        )
+                })
+                .map(|t| t.id.clone())
+                .or_else(|| self.create_tab(&ff.id, "Folders", TAB_ACCENTS[1]).ok());
+
+            (files_id, folders_id)
+        } else if let Ok((_, tab_ids)) = self.create_frame_with_tabs(
+            "Files and Folders",
+            460.0,
+            64.0,
+            440.0,
+            320.0,
+            &[("Files", TAB_ACCENTS[0]), ("Folders", TAB_ACCENTS[1])],
+        ) {
+            (tab_ids.first().cloned(), tab_ids.get(1).cloned())
+        } else {
+            (None, None)
+        };
+
+        let fav_tab_id = if let Some(ws) = frames.iter().find(|f| {
+            matches!(
+                f.title.trim().to_ascii_lowercase().as_str(),
+                "workspace" | "workplace"
+            )
+        }) {
+            ws.tabs
+                .iter()
+                .find(|t| {
+                    t.portal_path.is_none()
+                        && matches!(
+                            t.label.trim().to_ascii_lowercase().as_str(),
+                            "favourites" | "favourite" | "favorites" | "favorite"
+                        )
+                })
+                .map(|t| t.id.clone())
+                .or_else(|| self.create_tab(&ws.id, "Favourites", TAB_ACCENTS[2]).ok())
+        } else if let Ok((_, tab_ids)) = self.create_frame_with_tabs(
+            "Workspace",
+            460.0,
+            404.0,
+            440.0,
+            320.0,
+            &[("Favourites", TAB_ACCENTS[2])],
+        ) {
+            tab_ids.into_iter().next()
+        } else {
+            None
+        };
+
+        if !file_entries.is_empty() {
+            if let Some(tid) = &files_tab_id {
+                self.add_items_to_tab(tid, &file_entries);
+            }
+        }
+        if !folder_entries.is_empty() {
+            if let Some(tid) = &folders_tab_id {
+                self.add_items_to_tab(tid, &folder_entries);
+            }
+        }
+        if !shortcut_entries.is_empty() {
+            if let Some(tid) = &fav_tab_id {
+                self.add_items_to_tab(tid, &shortcut_entries);
+            }
+        }
+
+        total
     }
 
     pub fn move_item_to_tab(&self, item_id: &str, target_tab_id: &str) {

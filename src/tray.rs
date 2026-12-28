@@ -24,6 +24,7 @@ pub const CMD_TRAY_AUTO_ARRANGE: u32 = 1004;
 pub const CMD_TRAY_STARTUP: u32 = 1007;
 pub const CMD_TRAY_TOGGLE_WIN_ICONS: u32 = 1005;
 pub const CMD_TRAY_QUIT: u32 = 1006;
+pub const CMD_TRAY_MAGIC_SORT: u32 = 1009;
 
 fn load_tray_icon() -> HICON {
     unsafe {
@@ -84,6 +85,12 @@ pub fn show_tray_menu(hwnd: HWND, settings: &AppSettings) -> Option<u32> {
     unsafe {
         let hmenu = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(hmenu, MF_STRING, CMD_TRAY_NEW_FRAME as usize, w!("New Frame"));
+        let _ = AppendMenuW(
+            hmenu,
+            MF_STRING,
+            CMD_TRAY_MAGIC_SORT as usize,
+            w!("Magic Sort Desktop Icons"),
+        );
         let _ = AppendMenuW(
             hmenu,
             MF_STRING | if settings.locked { MF_CHECKED } else { Default::default() },
